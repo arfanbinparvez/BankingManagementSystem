@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -24,10 +25,12 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
-import com.app.bankingapi.dto.AuthResponse;
 import com.app.bankingapi.dto.RegisterRequest;
 import com.app.bankingapi.dto.LoginRequest;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import dev.samstevens.totp.code.CodeGenerator;
+import dev.samstevens.totp.code.DefaultCodeGenerator;
+import dev.samstevens.totp.code.HashingAlgorithm;
 
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -42,6 +45,80 @@ class BankingApiIntegrationTest {
     private JdbcTemplate jdbcTemplate;
 
     @Test
+    void swaggerDocumentsNewRoutesAndAuthentication() throws Exception {
+        mockMvc.perform(get("/v3/api-docs"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.paths['/api/transactions/{referenceId}'].get.summary")
+                        .value("Get a transaction by reference ID"))
+                .andExpect(jsonPath("$.paths['/api/users/me'].get").exists())
+                .andExpect(jsonPath("$.paths['/api/admin/accounts/{accountNumber}/freeze'].post").exists())
+                .andExpect(jsonPath("$.paths['/api/auth/mfa/re-enrollment'].post.security[0].bearerAuth").exists());
+    }
+
+    @Test
+    void recoveryCodeIsSingleUseAndRequiresMfaEnrollmentAgain() throws Exception {
+        String email = "recovery@example.com";
+        MvcResult registration = mockMvc.perform(post("/api/auth/register")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(new RegisterRequest(
+                        "Recovery User", email, "Password123!", "Password123!"))))
+                .andExpect(status().isOk()).andReturn();
+        String enrollmentChallenge = objectMapper.readTree(registration.getResponse().getContentAsString())
+                .get("challengeId").asText();
+        String initialSecret = getEnrollmentSecret(enrollmentChallenge);
+        MvcResult enrollment = mockMvc.perform(post("/api/auth/mfa/enrollment/verify")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(new com.app.bankingapi.dto.MfaCodeRequest(
+                        enrollmentChallenge, generateTotp(initialSecret, Instant.now().getEpochSecond() / 30 - 1)))))
+                .andExpect(status().isOk()).andReturn();
+        String recoveryCode = objectMapper.readTree(enrollment.getResponse().getContentAsString())
+                .get("recoveryCodes").get(0).asText();
+
+        MvcResult login = mockMvc.perform(post("/api/auth/login")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(new LoginRequest(email, "Password123!"))))
+                .andExpect(status().isOk()).andReturn();
+        String loginChallenge = objectMapper.readTree(login.getResponse().getContentAsString())
+                .get("challengeId").asText();
+        MvcResult recovery = mockMvc.perform(post("/api/auth/mfa/recovery/verify")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(new com.app.bankingapi.dto.MfaRecoveryRequest(
+                        loginChallenge, recoveryCode))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("MFA_SETUP_REQUIRED"))
+                .andReturn();
+        String replacementChallenge = objectMapper.readTree(recovery.getResponse().getContentAsString())
+                .get("challengeId").asText();
+        String replacementSecret = getEnrollmentSecret(replacementChallenge);
+        mockMvc.perform(post("/api/auth/mfa/enrollment/verify")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(new com.app.bankingapi.dto.MfaCodeRequest(
+                        replacementChallenge,
+                        generateTotp(replacementSecret, Instant.now().getEpochSecond() / 30 - 1)))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.token").isNotEmpty());
+
+        MvcResult secondLogin = mockMvc.perform(post("/api/auth/login")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(new LoginRequest(email, "Password123!"))))
+                .andExpect(status().isOk()).andReturn();
+        String secondChallenge = objectMapper.readTree(secondLogin.getResponse().getContentAsString())
+                .get("challengeId").asText();
+        mockMvc.perform(post("/api/auth/mfa/recovery/verify")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(new com.app.bankingapi.dto.MfaRecoveryRequest(
+                        secondChallenge, recoveryCode))))
+                .andExpect(status().isUnauthorized());
+    }
+
+    private String getEnrollmentSecret(String challengeId) throws Exception {
+        MvcResult response = mockMvc.perform(post("/api/auth/mfa/enrollment")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(
+                        new com.app.bankingapi.dto.MfaEnrollmentRequest(challengeId))))
+                .andExpect(status().isOk()).andReturn();
+        return objectMapper.readTree(response.getResponse().getContentAsString()).get("manualEntryKey").asText();
+    }
+
+    @Test
     void fullBankingFlow() throws Exception {
         String aliceToken = registerAndLogin("alice@example.com", "Alice");
         String bobToken = registerAndLogin("bob@example.com", "Bob");
@@ -51,7 +128,14 @@ class BankingApiIntegrationTest {
 
         deposit(aliceToken, aliceAccount, new BigDecimal("1000.00")).andExpect(status().isOk());
 
-        transfer(aliceToken, aliceAccount, bobAccount, new BigDecimal("500.00"));
+        String transferReference = transfer(aliceToken, aliceAccount, bobAccount, new BigDecimal("500.00"));
+        mockMvc.perform(get("/api/transactions/" + transferReference)
+                .header("Authorization", "Bearer " + aliceToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.referenceId").value(transferReference));
+        mockMvc.perform(get("/api/transactions/" + transferReference)
+                .header("Authorization", "Bearer " + bobToken)).andExpect(status().isOk());
+        mockMvc.perform(get("/api/users/me").header("Authorization", "Bearer " + aliceToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.email").value("alice@example.com"));
 
         getAccount(aliceToken, aliceAccount)
                 .andExpect(jsonPath("$.balance").value(500.00));
@@ -68,6 +152,25 @@ class BankingApiIntegrationTest {
 
         // Cross-user access must be denied
         getAccount(aliceToken, bobAccount).andExpect(status().isNotFound());
+
+        mockMvc.perform(post("/api/admin/accounts/" + bobAccount + "/freeze")
+                .header("Authorization", "Bearer " + bobToken)).andExpect(status().isForbidden());
+        jdbcTemplate.update("update users set role = 'ADMIN' where email = ?", "alice@example.com");
+        mockMvc.perform(post("/api/admin/accounts/" + bobAccount + "/freeze")
+                .header("Authorization", "Bearer " + aliceToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("FROZEN"));
+        mockMvc.perform(get("/api/admin/accounts/" + bobAccount + "/status-history")
+                .header("Authorization", "Bearer " + aliceToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].action").value("ADMIN_FROZE"));
+        mockMvc.perform(post("/api/admin/accounts/" + bobAccount + "/unfreeze")
+                .header("Authorization", "Bearer " + aliceToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("ACTIVE"));
+
+        String emptyAccount = createAccount(aliceToken, "SAVINGS", BigDecimal.ZERO);
+        mockMvc.perform(post("/api/accounts/" + emptyAccount + "/close")
+                .header("Authorization", "Bearer " + aliceToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CLOSED"));
+        deposit(aliceToken, emptyAccount, BigDecimal.ONE).andExpect(status().isBadRequest());
 
         // Concurrent withdrawals must not spend the same balance twice.
         verifyConcurrentWithdrawals(aliceToken, aliceAccount);
@@ -86,18 +189,40 @@ class BankingApiIntegrationTest {
     }
 
     private String registerAndLogin(String email, String fullName) throws Exception {
-        mockMvc.perform(post("/api/auth/register")
+        MvcResult registration = mockMvc.perform(post("/api/auth/register")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(new RegisterRequest(fullName, email, "Password123!", "Password123!"))))
-                .andExpect(status().isOk());
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("MFA_SETUP_REQUIRED"))
+                .andReturn();
+        String setupChallenge = objectMapper.readTree(registration.getResponse().getContentAsString())
+                .get("challengeId").asText();
+        MvcResult enrollment = mockMvc.perform(post("/api/auth/mfa/enrollment")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(
+                        new com.app.bankingapi.dto.MfaEnrollmentRequest(setupChallenge))))
+                .andExpect(status().isOk()).andReturn();
+        String secret = objectMapper.readTree(enrollment.getResponse().getContentAsString())
+                .get("manualEntryKey").asText();
+        String setupCode = generateTotp(secret, Instant.now().getEpochSecond() / 30 - 1);
+        mockMvc.perform(post("/api/auth/mfa/enrollment/verify")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(
+                        new com.app.bankingapi.dto.MfaCodeRequest(setupChallenge, setupCode))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.recoveryCodes.length()").value(10));
 
         MvcResult login = mockMvc.perform(post("/api/auth/login")
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(new LoginRequest(email, "Password123!"))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("MFA_REQUIRED")).andReturn();
+        String loginChallenge = objectMapper.readTree(login.getResponse().getContentAsString())
+                .get("challengeId").asText();
+        String loginCode = generateTotp(secret, Instant.now().getEpochSecond() / 30);
+        MvcResult verified = mockMvc.perform(post("/api/auth/mfa/verify")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(
+                        new com.app.bankingapi.dto.MfaCodeRequest(loginChallenge, loginCode))))
                 .andExpect(status().isOk()).andReturn();
-
-        AuthResponse response = objectMapper.readValue(login.getResponse().getContentAsString(), AuthResponse.class);
-        return response.token();
+        return objectMapper.readTree(verified.getResponse().getContentAsString()).get("token").asText();
     }
 
     private String createAccount(String token, String type, BigDecimal initialDeposit) throws Exception {
@@ -126,13 +251,19 @@ class BankingApiIntegrationTest {
                         new com.app.bankingapi.dto.WithdrawRequest(accountNumber, amount))));
     }
 
-    private void transfer(String token, String source, String destination, BigDecimal amount) throws Exception {
-        mockMvc.perform(post("/api/transactions/transfer")
+    private String transfer(String token, String source, String destination, BigDecimal amount) throws Exception {
+        MvcResult result = mockMvc.perform(post("/api/transactions/transfer")
                 .header("Authorization", "Bearer " + token)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(objectMapper.writeValueAsString(
                         new com.app.bankingapi.dto.TransferRequest(source, destination, amount))))
-                .andExpect(status().isOk());
+                .andExpect(status().isOk()).andReturn();
+        return objectMapper.readTree(result.getResponse().getContentAsString()).get("referenceId").asText();
+    }
+
+    private String generateTotp(String secret, long step) throws Exception {
+        CodeGenerator generator = new DefaultCodeGenerator(HashingAlgorithm.SHA1, 6);
+        return generator.generate(secret, step);
     }
 
     private org.springframework.test.web.servlet.ResultActions getAccount(String token, String accountNumber) throws Exception {

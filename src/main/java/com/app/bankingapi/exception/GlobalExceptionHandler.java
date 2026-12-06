@@ -83,6 +83,11 @@ public class GlobalExceptionHandler {
         return build(HttpStatus.UNAUTHORIZED, "Invalid credentials", ex.getMessage(), request);
     }
 
+    @ExceptionHandler(InvalidMfaException.class)
+    public ResponseEntity<ErrorResponse> handleInvalidMfa(InvalidMfaException ex, WebRequest request) {
+        return build(HttpStatus.UNAUTHORIZED, "MFA verification failed", ex.getMessage(), request);
+    }
+
     @ExceptionHandler(AccessDeniedException.class)
     public ResponseEntity<ErrorResponse> handleAccessDenied(AccessDeniedException ex, WebRequest request) {
         return build(HttpStatus.FORBIDDEN, "Access denied", ex.getMessage(), request);

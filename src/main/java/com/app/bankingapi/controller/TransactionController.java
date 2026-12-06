@@ -20,6 +20,9 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.web.bind.annotation.RequestParam;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+import io.swagger.v3.oas.annotations.Operation;
+import java.util.UUID;
+import org.springframework.web.bind.annotation.PathVariable;
 
 @RestController
 @RequestMapping("/api/transactions")
@@ -55,5 +58,12 @@ public class TransactionController {
     @GetMapping
     public ResponseEntity<Page<TransactionResponse>> getTransactions(Pageable pageable) {
         return ResponseEntity.ok(transactionService.getTransactions(accountService.getCurrentUserId(), pageable));
+    }
+
+    @GetMapping("/{referenceId}")
+    @Operation(summary = "Get a transaction by reference ID", description = "Returns the transaction only when the caller owns its source or destination account.")
+    public ResponseEntity<TransactionResponse> getTransaction(@PathVariable UUID referenceId) {
+        return ResponseEntity.ok(
+                transactionService.getTransaction(accountService.getCurrentUserId(), referenceId));
     }
 }

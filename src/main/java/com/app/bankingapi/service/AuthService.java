@@ -3,13 +3,11 @@ package com.app.bankingapi.service;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
-import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import com.app.bankingapi.config.JwtUtil;
-import com.app.bankingapi.dto.AuthResponse;
+import com.app.bankingapi.dto.AuthFlowResponse;
 import com.app.bankingapi.dto.LoginRequest;
 import com.app.bankingapi.dto.RegisterRequest;
 import com.app.bankingapi.entity.User;
@@ -24,18 +22,18 @@ public class AuthService {
     private final UserRepository userRepository;
     private final AuthenticationManager authenticationManager;
     private final PasswordEncoder passwordEncoder;
-    private final JwtUtil jwtUtil;
+    private final MfaService mfaService;
 
     public AuthService(UserRepository userRepository, AuthenticationManager authenticationManager,
-            PasswordEncoder passwordEncoder, JwtUtil jwtUtil) {
+            PasswordEncoder passwordEncoder, MfaService mfaService) {
         this.userRepository = userRepository;
         this.authenticationManager = authenticationManager;
         this.passwordEncoder = passwordEncoder;
-        this.jwtUtil = jwtUtil;
+        this.mfaService = mfaService;
     }
 
     @Transactional
-    public AuthResponse register(RegisterRequest request) {
+    public AuthFlowResponse register(RegisterRequest request) {
         if (userRepository.existsByEmail(request.email())) {
             throw new EmailAlreadyExistsException("Email already registered: " + request.email());
         }
@@ -48,10 +46,10 @@ public class AuthService {
         user.setPassword(passwordEncoder.encode(request.password()));
         user.setRole("USER");
         user = userRepository.save(user);
-        return tokenResponse(user);
+        return mfaService.startAuthentication(user);
     }
 
-    public AuthResponse login(LoginRequest request) {
+    public AuthFlowResponse login(LoginRequest request) {
         try {
             authenticationManager.authenticate(
                     new UsernamePasswordAuthenticationToken(request.email(), request.password()));
@@ -60,11 +58,6 @@ public class AuthService {
         }
         User user = userRepository.findByEmail(request.email())
                 .orElseThrow(() -> new EntityNotFoundException("User not found: " + request.email()));
-        return tokenResponse(user);
-    }
-
-    private AuthResponse tokenResponse(User user) {
-        UserDetails userDetails = new com.app.bankingapi.config.UserDetailsImpl(user);
-        return new AuthResponse(jwtUtil.generateToken(userDetails), "Bearer", user.getId(), user.getEmail());
+        return mfaService.startAuthentication(user);
     }
 }

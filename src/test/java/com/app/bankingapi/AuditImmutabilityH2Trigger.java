@@ -15,7 +15,7 @@ public class AuditImmutabilityH2Trigger implements Trigger {
 
     @Override
     public void fire(Connection connection, Object[] oldRow, Object[] newRow) throws SQLException {
-        throw new SQLException("Transaction audit records are immutable");
+        throw new SQLException("Audit records are immutable");
     }
 
     @Override

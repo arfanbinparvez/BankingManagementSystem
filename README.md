@@ -1,139 +1,142 @@
 # Small Banking API
 
-A Java 21 and Spring Boot REST API for user registration, account management, and account transactions. This portfolio project focuses on layered backend design, ownership-aware JWT security, exact monetary values, and transaction safety.
+A Java 21 and Spring Boot REST API for customer accounts and banking transactions. It uses a layered controller, service, repository, DTO, and entity structure, PostgreSQL, Flyway migrations, BCrypt, stateless JWT authentication, and mandatory authenticator-app MFA.
 
-## Highlights
+## Capabilities
 
-- **Layered design:** controllers handle HTTP, services enforce business rules, repositories persist data, DTOs define the API contract, and entities model PostgreSQL data.
-- **Authentication and authorization:** passwords are BCrypt-hashed; stateless JWT authentication protects account and transaction routes. Account lookups and mutations are scoped to the signed-in owner.
-- **Financial correctness:** balances and transaction amounts use `BigDecimal`. Transaction operations are `@Transactional`; transfers lock both accounts in a deterministic order and write the audit record in the same transaction.
-- **Audit protection:** transaction records are Hibernate-immutable, and a PostgreSQL trigger rejects direct `UPDATE` and `DELETE` statements.
-- **Resilience:** request DTOs use Jakarta Validation, and centralized exception handling returns consistent JSON errors without exposing unexpected exception details.
-- **API exploration:** springdoc generates OpenAPI documentation and Swagger UI, with a JWT bearer authorization scheme.
-- **Automated verification:** JUnit 5 and Mockito unit tests plus Spring integration tests cover the API flow, authorization, validation, rollback, audit immutability, and concurrent withdrawals.
-
-## Technology
-
-Java 21 · Spring Boot 4 · Spring MVC · Spring Security · Spring Data JPA · PostgreSQL · Flyway · JWT · Jakarta Validation · JUnit 5 · Mockito · H2 · Docker Compose · OpenAPI / Swagger UI
+- Customer registration, password authentication, authenticator enrollment, TOTP login, and one-time recovery codes.
+- Account ownership checks, configurable account types, account creation, and owner-initiated closure of zero-balance accounts.
+- Admin account lookup, freeze/unfreeze controls, and append-only account status history.
+- Deposits, withdrawals, and transfers using `BigDecimal`, transactional processing, and account locks for concurrent safety.
+- Transaction history and reference lookup scoped to accounts owned by the signed-in user.
+- Current-user profile retrieval, request validation, centralized JSON error responses, and Swagger UI.
+- Flyway-managed schemas and database triggers protecting transaction and account-status audit records from updates/deletes.
 
 ## Run with Docker Compose
 
-Prerequisites: Docker Desktop with the Linux container engine running.
+Prerequisites: Docker Desktop with its Linux container engine running.
 
-From this directory (`backend`):
-
-1. Create your local environment file:
-
-   ```powershell
-   Copy-Item .env.example .env
-   ```
-
-2. Edit `.env` and set a local database password and a private JWT key. Generate a 256-bit Base64 key in PowerShell with:
-
-   ```powershell
-   [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
-   ```
-
-   Put the generated value on the `JWT_SECRET` line. `.env` is ignored by Git. Do not commit real credentials.
-
-3. Build and start the API and PostgreSQL:
-
-   ```powershell
-   docker compose up --build
-   ```
-
-The API listens on `http://localhost:8080` by default. Flyway applies database migrations on startup. PostgreSQL data persists in the `postgres_data` Docker volume. Set `API_PORT` to change the host port. Set `SWAGGER_ENABLED=false` to disable the API docs.
-
-To stop the services, press `Ctrl+C` and run `docker compose down`. To also erase the local database volume, run `docker compose down -v`.
-
-## Run locally without Docker
-
-Install Java 21 and Maven, then provide a running PostgreSQL database and the required environment variables. You can copy `.env.example` to `.env`, set the credentials, and keep `DB_URL` pointed at `localhost`:
+From `backend`:
 
 ```powershell
 Copy-Item .env.example .env
 ```
 
-Edit `.env` with credentials for your local PostgreSQL database and a generated `JWT_SECRET`, then start the app:
+Set `DB_USERNAME`, `DB_PASSWORD`, and `JWT_SECRET` in `.env`. Generate a Base64 256-bit key in PowerShell:
+
+```powershell
+[Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+```
+
+Use a separate generated key for `MFA_ENCRYPTION_KEY`; this key encrypts TOTP secrets stored in the database. Keep `.env` private and back up the MFA key securely. Changing it makes existing enrolled authenticators unusable.
+
+Start the services:
+
+```powershell
+docker compose up --build
+```
+
+The API is available at `http://localhost:8080`; Swagger UI is at `http://localhost:8080/swagger-ui.html`. Flyway runs at startup. Stop with `Ctrl+C`, then `docker compose down`. Add `-v` only if you intend to remove the persisted PostgreSQL volume and its data.
+
+## Run locally
+
+Install Java 21 and PostgreSQL, copy `.env.example` to `.env`, and configure `DB_URL` to use `localhost` plus valid database credentials. Then:
 
 ```powershell
 ./mvnw.cmd spring-boot:run
 ```
 
-On macOS or Linux, use `cp .env.example .env` and `./mvnw spring-boot:run`. The required settings are `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, and `JWT_SECRET`; `JWT_EXPIRATION_MS` defaults to 24 hours. `.env` is loaded when running from the backend directory. In deployed environments, provide these as environment variables or through a secret manager.
+The `.env` file is loaded from the `backend` working directory. In hosted environments, provide secrets as environment variables or through a secret manager.
 
-## API overview
+## Authentication walkthrough
 
-| Method | Endpoint | Purpose | Authentication |
+Registration and password login do not return a JWT. They return a short-lived challenge (`MFA_SETUP_REQUIRED` or `MFA_REQUIRED`). Complete the challenge before calling protected routes.
+
+1. Call `POST /api/auth/register` with `fullName`, `email`, `password`, and `confirmPassword`. Save the returned `challengeId`.
+2. Call `POST /api/auth/mfa/enrollment` with that challenge ID. Scan `qrCodeDataUri` with an authenticator app, or enter `manualEntryKey` manually. The enrollment response also includes an `otpauthUri`.
+3. Call `POST /api/auth/mfa/enrollment/verify` with `challengeId` and the six-digit code. Save the returned JWT and recovery codes securely. Recovery codes are shown once.
+4. For later sessions, call `POST /api/auth/login` with email/password, then `POST /api/auth/mfa/verify` with the returned challenge ID and current six-digit code. Use `POST /api/auth/mfa/recovery/verify` with a recovery code if the authenticator is unavailable; recovery forces authenticator setup again before issuing a JWT.
+5. To replace a working authenticator, authorize with the current JWT and call `POST /api/auth/mfa/re-enrollment` with the current code, then complete the returned enrollment challenge as in steps 2–3.
+6. In Swagger UI, click **Authorize** and paste the JWT value. Swagger sends it as a Bearer token to protected endpoints.
+
+MFA challenges expire after five minutes and allow a limited number of failed codes. TOTP codes are single-use per time step.
+
+## API endpoints
+
+| Method | Endpoint | Access | Purpose |
 |---|---|---|---|
-| `POST` | `/api/auth/register` | Register a user | Public |
-| `POST` | `/api/auth/login` | Authenticate and receive a JWT | Public |
-| `GET` | `/api/account-types` | List active account types available to customers | Bearer JWT |
-| `GET` | `/api/admin/account-types` | List all account types, including inactive types | Admin JWT |
-| `POST` | `/api/admin/account-types` | Create an account type | Admin JWT |
-| `PUT` | `/api/admin/account-types/{id}` | Rename, edit the description, or activate/deactivate an account type | Admin JWT |
-| `GET` | `/api/accounts` | List the signed-in user's accounts | Bearer JWT |
-| `POST` | `/api/accounts` | Create an account using a configured account type (currently seeded with `SAVINGS` and `CHECKING`) | Bearer JWT |
-| `GET` | `/api/accounts/{accountNumber}` | Read an owned account | Bearer JWT |
-| `POST` | `/api/transactions/deposit` | Deposit to an owned account | Bearer JWT |
-| `POST` | `/api/transactions/withdraw` | Withdraw from an owned account | Bearer JWT |
-| `POST` | `/api/transactions/transfer` | Transfer from an owned account to an active account | Bearer JWT |
-| `GET` | `/api/transactions` | Page through transactions associated with the user's accounts | Bearer JWT |
+| POST | `/api/auth/register` | Public | Create a customer and start MFA enrollment |
+| POST | `/api/auth/login` | Public | Verify password and start MFA login/setup |
+| POST | `/api/auth/mfa/enrollment` | Challenge | Get QR code and authenticator setup key |
+| POST | `/api/auth/mfa/enrollment/verify` | Challenge | Confirm enrollment; return JWT and recovery codes |
+| POST | `/api/auth/mfa/verify` | Challenge | Complete login with TOTP; return JWT |
+| POST | `/api/auth/mfa/recovery/verify` | Challenge | Consume recovery code and require MFA re-enrollment |
+| POST | `/api/auth/mfa/re-enrollment` | JWT | Verify current TOTP and begin authenticator replacement |
+| GET | `/api/users/me` | JWT | Read the signed-in user profile |
+| GET | `/api/account-types` | JWT | List active account types |
+| GET | `/api/admin/account-types` | Admin JWT | List all account types |
+| POST | `/api/admin/account-types` | Admin JWT | Create an account type |
+| PUT | `/api/admin/account-types/{id}` | Admin JWT | Update or deactivate an account type |
+| GET | `/api/accounts` | JWT | List the signed-in user's accounts |
+| POST | `/api/accounts` | JWT | Open an account using an active account type |
+| GET | `/api/accounts/{accountNumber}` | JWT | Read an owned account |
+| POST | `/api/accounts/{accountNumber}/close` | Owner JWT | Close an owned account with a zero balance |
+| GET | `/api/admin/accounts/{accountNumber}` | Admin JWT | Read any account |
+| POST | `/api/admin/accounts/{accountNumber}/freeze` | Admin JWT | Freeze an account and append status history |
+| POST | `/api/admin/accounts/{accountNumber}/unfreeze` | Admin JWT | Reactivate a frozen account and append status history |
+| GET | `/api/admin/accounts/{accountNumber}/status-history` | Admin JWT | Read account status audit events |
+| POST | `/api/transactions/deposit` | JWT | Deposit to an owned active account |
+| POST | `/api/transactions/withdraw` | JWT | Withdraw from an owned active account |
+| POST | `/api/transactions/transfer` | JWT | Transfer between accounts under the applicable ownership rules |
+| GET | `/api/transactions` | JWT | Read paginated history for owned accounts |
+| GET | `/api/transactions/{referenceId}` | JWT | Read a transaction if one of its accounts is owned by the caller |
 
-Request DTOs document required fields and validation constraints. Admin-created type names are normalized to uppercase; account creation matches names without regard to case or surrounding whitespace. Deactivation prevents new accounts from using a type but preserves the type and all existing account references. Amounts must be positive and support at most two decimal places; account creation permits an optional non-negative initial deposit. Missing or inaccessible accounts return not found, avoiding disclosure of another user's account.
-
-### Bootstrap an administrator
-
-Public registration always assigns the `USER` role. To grant administrator access, first register the intended operator through `/api/auth/register`, then have a trusted database operator promote that account:
+Admin endpoints require an account whose database role is `ADMIN`. Public registration always creates `USER`; provision an administrator through a trusted database connection, for example:
 
 ```sql
 UPDATE users SET role = 'ADMIN' WHERE email = 'admin@example.com';
 ```
 
-The role is loaded from the user record during JWT authentication. Do not add an admin self-registration option to the public API.
+## Swagger UI
 
-In Swagger UI, authorize using that account's JWT and use the `/api/admin/account-types` operations to manage types. Customers can call `GET /api/account-types` to see active options and use the exact `typeName` in `POST /api/accounts` (matching is case-insensitive).
+Open `http://localhost:8080/swagger-ui.html`. The generated OpenAPI document is at `/v3/api-docs`. Swagger exposes request/response schemas, validation constraints, and the Bearer JWT **Authorize** control. Follow the authentication walkthrough above to obtain a token; registration/password login alone do not produce one.
 
-## Explore with Swagger UI
+## Configuration
 
-With the app running, open [http://localhost:8080/swagger-ui.html](http://localhost:8080/swagger-ui.html). Register and log in through the auth endpoints, then use **Authorize** with the returned JWT to call protected account and transaction routes. The generated OpenAPI document is available at `/v3/api-docs`.
+| Variable | Required | Purpose |
+|---|---|---|
+| `DB_URL` | Yes | PostgreSQL JDBC URL |
+| `DB_USERNAME` | Yes | PostgreSQL username |
+| `DB_PASSWORD` | Yes | PostgreSQL password |
+| `JWT_SECRET` | Yes | Base64-encoded JWT signing key (at least 256 bits) |
+| `MFA_ENCRYPTION_KEY` | Recommended | Separate Base64 key (at least 256 bits) for encrypted authenticator secrets; defaults to `JWT_SECRET` if omitted |
+| `JWT_EXPIRATION_MS` | No | JWT lifetime; defaults to 24 hours |
+| `POSTGRES_DB` | No | Compose database name; defaults to `bankingdb` |
+| `API_PORT` | No | Host API port; defaults to `8080` |
+| `SWAGGER_ENABLED` | No | Enable Swagger/OpenAPI; defaults to `true` |
 
-## Run the tests
+## Tests
 
-From `backend`:
+Run from `backend`:
 
 ```powershell
 ./mvnw.cmd test
 ```
 
-On macOS or Linux, use `./mvnw test`. Tests use an in-memory H2 database in PostgreSQL compatibility mode, so the test suite does not require a running PostgreSQL server. The PostgreSQL-specific audit trigger migration is maintained separately from the H2 test trigger implementation.
+Tests use H2 and cover service behavior, API authentication/authorization, validation, rollback, audit immutability, and concurrent withdrawals.
 
-## Project structure
+## Structure
 
 ```text
 src/main/java/com/app/bankingapi/
-|-- config/       # Security, JWT, OpenAPI configuration
-|-- controller/   # HTTP endpoints
-|-- dto/          # Validated request and response records
-|-- entity/       # JPA models
-|-- exception/    # Domain exceptions and global error mapping
+|-- config/       # Security, JWT and OpenAPI configuration
+|-- controller/   # REST endpoints
+|-- dto/          # Request and response models
+|-- entity/       # Persistence entities
+|-- exception/    # Domain exceptions and JSON error mapping
 |-- repository/   # Persistence queries
-`-- service/      # Transactional business logic
-src/main/resources/db/migration/
-|-- common/       # Shared Flyway schema migrations
-`-- postgresql/   # PostgreSQL-specific migrations
-src/test/java/    # Unit and integration tests
+`-- service/      # Business rules and transactions
+
+src/main/resources/db/migration/  # Common and PostgreSQL Flyway migrations
+src/test/                         # Unit and integration tests, H2 migrations
 ```
-
-## Configuration
-
-| Variable | Required | Description |
-|---|---|---|
-| `DB_URL` | Yes | JDBC URL; local example: `jdbc:postgresql://localhost:5432/bankingdb` |
-| `DB_USERNAME` | Yes | PostgreSQL username |
-| `DB_PASSWORD` | Yes | PostgreSQL password |
-| `JWT_SECRET` | Yes | Base64-encoded key with at least 256 bits for HS256 signing |
-| `JWT_EXPIRATION_MS` | No | JWT lifetime in milliseconds; defaults to `86400000` |
-| `POSTGRES_DB` | No | Compose database name; defaults to `bankingdb` |
-| `API_PORT` | No | Host port for the API; defaults to `8080` |
-| `SWAGGER_ENABLED` | No | Enables Swagger UI and OpenAPI endpoints |

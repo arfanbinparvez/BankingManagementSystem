@@ -2,6 +2,7 @@ package com.app.bankingapi.service;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.UUID;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -103,6 +104,18 @@ public class TransactionService {
         }
         return transactionRepository.findByAccountNumbers(accountNumbers, pageable)
                 .map(this::toResponse);
+    }
+
+    @Transactional(readOnly = true)
+    public TransactionResponse getTransaction(Long userId, UUID referenceId) {
+        List<String> accountNumbers = accountRepository.findByUser_Id(userId).stream()
+                .map(Account::getAccountNumber).toList();
+        if (accountNumbers.isEmpty()) {
+            throw new EntityNotFoundException("Transaction not found: " + referenceId);
+        }
+        Transaction transaction = transactionRepository.findOwnedByReferenceId(referenceId, accountNumbers)
+                .orElseThrow(() -> new EntityNotFoundException("Transaction not found: " + referenceId));
+        return toResponse(transaction);
     }
 
     private TransactionResponse recordTransaction(TransactionType type, BigDecimal amount,

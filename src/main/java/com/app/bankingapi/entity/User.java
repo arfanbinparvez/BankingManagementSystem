@@ -39,6 +39,15 @@ public class User {
     @Column(nullable = false, length = 30)
     private String role;
 
+    @Column(name = "mfa_enabled", nullable = false)
+    private boolean mfaEnabled;
+
+    @Column(name = "encrypted_mfa_secret", length = 512)
+    private String encryptedMfaSecret;
+
+    @Column(name = "mfa_last_used_step", nullable = false)
+    private long mfaLastUsedStep = -1;
+
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)
     private OffsetDateTime createdAt;

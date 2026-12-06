@@ -20,8 +20,7 @@ import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
-import com.app.bankingapi.config.JwtUtil;
-import com.app.bankingapi.dto.AuthResponse;
+import com.app.bankingapi.dto.AuthFlowResponse;
 import com.app.bankingapi.dto.LoginRequest;
 import com.app.bankingapi.dto.RegisterRequest;
 import com.app.bankingapi.entity.User;
@@ -42,14 +41,14 @@ class AuthServiceTest {
     private PasswordEncoder passwordEncoder;
 
     @Mock
-    private JwtUtil jwtUtil;
+    private MfaService mfaService;
 
     @InjectMocks
     private AuthService authService;
 
     @Test
-    void register_shouldHashPasswordAndIssueToken() {
-        when(jwtUtil.generateToken(any())).thenReturn("jwt-token");
+    void register_shouldHashPasswordAndStartMfaEnrollment() {
+        when(mfaService.startAuthentication(any())).thenReturn(new AuthFlowResponse("MFA_SETUP_REQUIRED", "challenge"));
         when(passwordEncoder.encode(any())).thenReturn("encoded-password");
         when(userRepository.existsByEmail("alice@example.com")).thenReturn(false);
         when(userRepository.save(any(User.class))).thenAnswer(invocation -> {
@@ -58,14 +57,12 @@ class AuthServiceTest {
             return user;
         });
 
-        AuthResponse response = authService.register(
+        AuthFlowResponse response = authService.register(
                 new RegisterRequest("Alice", "alice@example.com", "password123", "password123"));
 
         assertNotNull(response);
-        assertEquals("jwt-token", response.token());
-        assertEquals("Bearer", response.type());
-        assertEquals(1L, response.id());
-        assertEquals("alice@example.com", response.email());
+        assertEquals("MFA_SETUP_REQUIRED", response.status());
+        assertEquals("challenge", response.challengeId());
         verify(userRepository).save(argThat((ArgumentMatcher<User>) u -> "USER".equals(u.getRole())
                 && "encoded-password".equals(u.getPassword()) && "Alice".equals(u.getFullName())));
     }
@@ -85,8 +82,8 @@ class AuthServiceTest {
     }
 
     @Test
-    void login_shouldIssueTokenWhenCredentialsAreValid() {
-        when(jwtUtil.generateToken(any())).thenReturn("jwt-token");
+    void login_shouldStartMfaChallengeWhenCredentialsAreValid() {
+        when(mfaService.startAuthentication(any())).thenReturn(new AuthFlowResponse("MFA_REQUIRED", "challenge"));
         User user = new User();
         user.setId(1L);
         user.setEmail("alice@example.com");
@@ -94,9 +91,10 @@ class AuthServiceTest {
                 .thenReturn(new UsernamePasswordAuthenticationToken("alice@example.com", null));
         when(userRepository.findByEmail("alice@example.com")).thenReturn(java.util.Optional.of(user));
 
-        AuthResponse response = authService.login(new LoginRequest("alice@example.com", "password123"));
+        AuthFlowResponse response = authService.login(new LoginRequest("alice@example.com", "password123"));
 
-        assertEquals("jwt-token", response.token());
+        assertEquals("MFA_REQUIRED", response.status());
+        assertEquals("challenge", response.challengeId());
     }
 
     @Test

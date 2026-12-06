@@ -18,6 +18,15 @@ public interface TransactionRepository extends JpaRepository<Transaction, Long> 
 
     Optional<Transaction> findByReferenceId(UUID referenceId);
 
+    @Query("""
+            select t from Transaction t
+            where t.referenceId = :referenceId
+              and (t.sourceAccountNumber in :accountNumbers
+                   or t.destinationAccountNumber in :accountNumbers)
+            """)
+    Optional<Transaction> findOwnedByReferenceId(@Param("referenceId") UUID referenceId,
+            @Param("accountNumbers") List<String> accountNumbers);
+
     Page<Transaction> findBySourceAccountNumberOrDestinationAccountNumber(
             String sourceAccountNumber,
             String destinationAccountNumber,
