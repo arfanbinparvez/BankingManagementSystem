@@ -2,6 +2,9 @@ services:
   db:
     image: postgres:17-alpine
     restart: unless-stopped
+    # Publish the container database so the Maven app running on Windows can use it.
+    ports:
+      - "${DB_PORT:-5432}:5432"
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-bankingdb}
       POSTGRES_USER: ${DB_USERNAME:?Set DB_USERNAME in backend/.env}
@@ -29,6 +32,10 @@ services:
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in backend/.env}
       JWT_EXPIRATION_MS: ${JWT_EXPIRATION_MS:-86400000}
       MFA_ENCRYPTION_KEY: ${MFA_ENCRYPTION_KEY:-${JWT_SECRET}}
+      SMS_ENABLED: ${SMS_ENABLED:-false}
+      TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
+      TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
+      TWILIO_FROM_NUMBER: ${TWILIO_FROM_NUMBER:-}
       SWAGGER_ENABLED: ${SWAGGER_ENABLED:-true}
     ports:
       - "${API_PORT:-8080}:8080"

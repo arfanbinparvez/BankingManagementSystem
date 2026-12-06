@@ -35,6 +35,8 @@ public class JwtUtil {
     public String generateToken(UserDetails userDetails) {
         return Jwts.builder()
                 .subject(userDetails.getUsername())
+                .claim("tokenVersion", userDetails instanceof UserDetailsImpl details
+                        ? details.getUser().getTokenVersion() : 0)
                 .issuedAt(new Date(System.currentTimeMillis()))
                 .expiration(new Date(System.currentTimeMillis() + expirationMs))
                 .signWith(key, SignatureAlgorithm.HS256)
@@ -64,6 +66,11 @@ public class JwtUtil {
 
     public boolean validateToken(String token, UserDetails userDetails) {
         final String username = extractUsername(token);
-        return username.equals(userDetails.getUsername()) && !isTokenExpired(token);
+        Number tokenVersion = extractClaim(token, claims -> claims.get("tokenVersion", Number.class));
+        int currentVersion = userDetails instanceof UserDetailsImpl details
+                ? details.getUser().getTokenVersion() : 0;
+        int issuedVersion = tokenVersion == null ? 0 : tokenVersion.intValue();
+        return username.equals(userDetails.getUsername()) && userDetails.isEnabled()
+                && issuedVersion == currentVersion && !isTokenExpired(token);
     }
 }

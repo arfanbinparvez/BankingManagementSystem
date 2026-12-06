@@ -142,7 +142,10 @@ class BankingApiIntegrationTest {
         getAccount(bobToken, bobAccount)
                 .andExpect(jsonPath("$.balance").value(500.00));
 
-        listTransactions(aliceToken).andExpect(jsonPath("$.content").isNotEmpty());
+        listTransactions(aliceToken).andExpect(status().isOk()).andExpect(jsonPath("$.content").isNotEmpty());
+        mockMvc.perform(get("/api/transactions?page=0&size=10&sort=string")
+                .header("Authorization", "Bearer " + aliceToken))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.content").isNotEmpty());
         Long transactionId = jdbcTemplate.queryForObject(
                 "select id from transactions order by id fetch first row only", Long.class);
         assertThrows(DataAccessException.class,

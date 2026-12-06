@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.OptionalLong;
 
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -23,11 +24,15 @@ import com.app.bankingapi.config.UserDetailsImpl;
 import com.app.bankingapi.dto.AuthFlowResponse;
 import com.app.bankingapi.dto.MfaCompletionResponse;
 import com.app.bankingapi.dto.MfaEnrollmentResponse;
+import com.app.bankingapi.dto.MfaAdminAuditResponse;
 import com.app.bankingapi.entity.MfaChallenge;
 import com.app.bankingapi.entity.MfaChallengePurpose;
+import com.app.bankingapi.entity.MfaAdminAudit;
 import com.app.bankingapi.entity.MfaRecoveryCode;
 import com.app.bankingapi.entity.User;
 import com.app.bankingapi.exception.InvalidMfaException;
+import com.app.bankingapi.exception.SmsNotConfiguredException;
+import com.app.bankingapi.repository.MfaAdminAuditRepository;
 import com.app.bankingapi.repository.MfaChallengeRepository;
 import com.app.bankingapi.repository.MfaRecoveryCodeRepository;
 import com.app.bankingapi.repository.UserRepository;
@@ -56,6 +61,10 @@ public class MfaService {
     private final MfaSecretEncryptor secretEncryptor;
     private final PasswordEncoder passwordEncoder;
     private final JwtUtil jwtUtil;
+    private final TwilioSmsSender smsSender;
+    private final MfaAdminAuditRepository adminAuditRepository;
+    private final AdminAuditService adminAuditService;
+    private final boolean smsEnabled;
     private final SecureRandom secureRandom = new SecureRandom();
     private final CodeGenerator codeGenerator = new DefaultCodeGenerator(HashingAlgorithm.SHA1, 6);
     private final DefaultSecretGenerator secretGenerator = new DefaultSecretGenerator();
@@ -64,13 +73,20 @@ public class MfaService {
 
     public MfaService(MfaChallengeRepository challengeRepository,
             MfaRecoveryCodeRepository recoveryCodeRepository, UserRepository userRepository,
-            MfaSecretEncryptor secretEncryptor, PasswordEncoder passwordEncoder, JwtUtil jwtUtil) {
+            MfaSecretEncryptor secretEncryptor, PasswordEncoder passwordEncoder, JwtUtil jwtUtil,
+            TwilioSmsSender smsSender, MfaAdminAuditRepository adminAuditRepository,
+            AdminAuditService adminAuditService,
+            @Value("${mfa.sms.enabled:false}") boolean smsEnabled) {
         this.challengeRepository = challengeRepository;
         this.recoveryCodeRepository = recoveryCodeRepository;
         this.userRepository = userRepository;
         this.secretEncryptor = secretEncryptor;
         this.passwordEncoder = passwordEncoder;
         this.jwtUtil = jwtUtil;
+        this.smsSender = smsSender;
+        this.adminAuditRepository = adminAuditRepository;
+        this.adminAuditService = adminAuditService;
+        this.smsEnabled = smsEnabled;
     }
 
     @Transactional
@@ -120,6 +136,9 @@ public class MfaService {
         }
         User user = userRepository.findByIdForUpdate(challenge.getUser().getId())
                 .orElseThrow(InvalidMfaException::new);
+        if (user.isSuspended()) {
+            rejectAttempt(challenge);
+        }
         String secret = secretEncryptor.decrypt(challenge.getPendingSecret());
         OptionalLong matchedStep = findMatchingStep(secret, code);
         if (matchedStep.isEmpty()) {
@@ -139,7 +158,7 @@ public class MfaService {
     public MfaCompletionResponse verifyLoginCode(String challengeId, String code) {
         MfaChallenge challenge = getChallenge(challengeId, MfaChallengePurpose.LOGIN);
         User user = lockChallengeUser(challenge);
-        if (!user.isMfaEnabled() || user.getEncryptedMfaSecret() == null) {
+        if (user.isSuspended() || !user.isMfaEnabled() || user.getEncryptedMfaSecret() == null) {
             rejectAttempt(challenge);
         }
         String secret = secretEncryptor.decrypt(user.getEncryptedMfaSecret());
@@ -155,10 +174,143 @@ public class MfaService {
     }
 
     @Transactional(noRollbackFor = InvalidMfaException.class)
+    public String sendSmsCode(String challengeId) {
+        MfaChallenge challenge = getChallenge(challengeId, MfaChallengePurpose.LOGIN);
+        User user = challenge.getUser();
+        if (user.isSuspended() || !user.isMfaEnabled() || user.getPhoneNumber() == null
+                || user.getPhoneNumber().isBlank()) {
+            throw new InvalidMfaException();
+        }
+        if (!smsEnabled) {
+            throw new SmsNotConfiguredException();
+        }
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        if (challenge.getSmsSendCount() >= 3 || (challenge.getSmsSentAt() != null
+                && challenge.getSmsSentAt().plusSeconds(30).isAfter(now))) {
+            throw new InvalidMfaException();
+        }
+        String code = String.format("%06d", secureRandom.nextInt(1_000_000));
+        smsSender.send(user.getPhoneNumber(), code, smsEnabled);
+        challenge.setSmsCodeHash(passwordEncoder.encode(code));
+        challenge.setSmsExpiresAt(now.plus(CHALLENGE_LIFETIME));
+        challenge.setSmsSentAt(now);
+        challenge.setSmsSendCount(challenge.getSmsSendCount() + 1);
+        challengeRepository.save(challenge);
+        return maskPhone(user.getPhoneNumber());
+    }
+
+    @Transactional(noRollbackFor = InvalidMfaException.class)
+    public MfaCompletionResponse verifySmsCode(String challengeId, String code) {
+        MfaChallenge challenge = getChallenge(challengeId, MfaChallengePurpose.LOGIN);
+        User user = lockChallengeUser(challenge);
+        if (user.isSuspended() || !user.isMfaEnabled() || challenge.getSmsCodeHash() == null || challenge.getSmsExpiresAt() == null
+                || challenge.getSmsExpiresAt().isBefore(OffsetDateTime.now(ZoneOffset.UTC))
+                || code == null || !passwordEncoder.matches(code, challenge.getSmsCodeHash())) {
+            rejectAttempt(challenge);
+        }
+        challengeRepository.delete(challenge);
+        return issueCompletion(user, List.of());
+    }
+
+    @Transactional
+    public String beginPhoneNumberUpdate(Long userId, String phoneNumber, String authenticatorCode) {
+        User user = userRepository.findByIdForUpdate(userId).orElseThrow(InvalidMfaException::new);
+        if (!user.isMfaEnabled() || user.getEncryptedMfaSecret() == null) {
+            throw new InvalidMfaException();
+        }
+        if (!smsEnabled) {
+            throw new SmsNotConfiguredException();
+        }
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        if (user.getPhoneVerificationSentAt() != null
+                && user.getPhoneVerificationSentAt().plusSeconds(30).isAfter(now)) {
+            throw new InvalidMfaException();
+        }
+        String secret = secretEncryptor.decrypt(user.getEncryptedMfaSecret());
+        OptionalLong matchedStep = findMatchingStep(secret, authenticatorCode);
+        if (matchedStep.isEmpty() || matchedStep.getAsLong() <= user.getMfaLastUsedStep()) {
+            throw new InvalidMfaException();
+        }
+        String verificationCode = String.format("%06d", secureRandom.nextInt(1_000_000));
+        smsSender.send(phoneNumber, verificationCode, smsEnabled);
+        user.setMfaLastUsedStep(matchedStep.getAsLong());
+        user.setPendingPhoneNumber(phoneNumber);
+        user.setPhoneVerificationCodeHash(passwordEncoder.encode(verificationCode));
+        user.setPhoneVerificationExpiresAt(now.plus(CHALLENGE_LIFETIME));
+        user.setPhoneVerificationSentAt(now);
+        user.setPhoneVerificationAttempts(0);
+        userRepository.save(user);
+        return maskPhone(phoneNumber);
+    }
+
+    @Transactional(noRollbackFor = InvalidMfaException.class)
+    public void completePhoneNumberUpdate(Long userId, String code) {
+        User user = userRepository.findByIdForUpdate(userId).orElseThrow(InvalidMfaException::new);
+        if (user.getPendingPhoneNumber() == null || user.getPhoneVerificationCodeHash() == null
+                || user.getPhoneVerificationExpiresAt() == null
+                || user.getPhoneVerificationExpiresAt().isBefore(OffsetDateTime.now(ZoneOffset.UTC))
+                || user.getPhoneVerificationAttempts() >= MAX_ATTEMPTS
+                || code == null || !passwordEncoder.matches(code, user.getPhoneVerificationCodeHash())) {
+            user.setPhoneVerificationAttempts(user.getPhoneVerificationAttempts() + 1);
+            if (user.getPhoneVerificationAttempts() >= MAX_ATTEMPTS) {
+                clearPendingPhone(user);
+            }
+            userRepository.save(user);
+            throw new InvalidMfaException();
+        }
+        user.setPhoneNumber(user.getPendingPhoneNumber());
+        clearPendingPhone(user);
+        userRepository.save(user);
+    }
+
+    private void clearPendingPhone(User user) {
+        user.setPendingPhoneNumber(null);
+        user.setPhoneVerificationCodeHash(null);
+        user.setPhoneVerificationExpiresAt(null);
+        user.setPhoneVerificationAttempts(0);
+    }
+
+    @Transactional
+    public void adminResetMfa(Long targetUserId, Long adminUserId, String reason) {
+        if (targetUserId.equals(adminUserId)) {
+            throw new IllegalArgumentException("Administrators cannot reset their own MFA");
+        }
+        User target = userRepository.findByIdForUpdate(targetUserId)
+                .orElseThrow(() -> new com.app.bankingapi.exception.EntityNotFoundException("User not found"));
+        User actor = userRepository.findById(adminUserId)
+                .orElseThrow(() -> new com.app.bankingapi.exception.EntityNotFoundException("Admin user not found"));
+        target.setMfaEnabled(false);
+        target.setEncryptedMfaSecret(null);
+        target.setMfaLastUsedStep(-1);
+        target.setTokenVersion(target.getTokenVersion() + 1);
+        userRepository.save(target);
+        challengeRepository.deleteByUser_Id(targetUserId);
+        recoveryCodeRepository.deleteByUser_Id(targetUserId);
+        MfaAdminAudit audit = new MfaAdminAudit();
+        audit.setActor(actor);
+        audit.setTarget(target);
+        audit.setReason(reason.trim());
+        adminAuditRepository.save(audit);
+        adminAuditService.record(adminUserId, "CUSTOMER", targetUserId.toString(), "MFA_RESET",
+                reason, "MFA secret and recovery codes cleared; existing JWTs revoked");
+    }
+
+    @Transactional(readOnly = true)
+    public List<MfaAdminAuditResponse> getMfaAdminAudit(Long targetUserId) {
+        if (!userRepository.existsById(targetUserId)) {
+            throw new com.app.bankingapi.exception.EntityNotFoundException("User not found");
+        }
+        return adminAuditRepository.findByTarget_IdOrderByOccurredAtDesc(targetUserId).stream()
+                .map(audit -> new MfaAdminAuditResponse(audit.getId(), audit.getActor().getId(),
+                        audit.getTarget().getId(), audit.getReason(), audit.getOccurredAt()))
+                .toList();
+    }
+
+    @Transactional(noRollbackFor = InvalidMfaException.class)
     public AuthFlowResponse verifyRecoveryCode(String challengeId, String recoveryCode) {
         MfaChallenge challenge = getChallenge(challengeId, MfaChallengePurpose.LOGIN);
         User user = lockChallengeUser(challenge);
-        if (!user.isMfaEnabled()) {
+        if (user.isSuspended() || !user.isMfaEnabled()) {
             rejectAttempt(challenge);
         }
 
@@ -281,6 +433,10 @@ public class MfaService {
         byte[] bytes = new byte[32];
         secureRandom.nextBytes(bytes);
         return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+
+    private String maskPhone(String phone) {
+        return "***" + phone.substring(Math.max(0, phone.length() - 4));
     }
 
     private String hash(String input) {

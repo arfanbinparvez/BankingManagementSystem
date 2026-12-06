@@ -16,6 +16,8 @@ public interface MfaChallengeRepository extends JpaRepository<MfaChallenge, Stri
 
     void deleteByExpiresAtBefore(OffsetDateTime now);
 
+    void deleteByUser_Id(Long userId);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select c from MfaChallenge c where c.challengeHash = :hash")
     Optional<MfaChallenge> findByHashForUpdate(@Param("hash") String hash);

@@ -23,12 +23,15 @@ public class AccountLifecycleService {
     private final AccountRepository accountRepository;
     private final AccountStatusAuditRepository auditRepository;
     private final UserRepository userRepository;
+    private final AdminAuditService adminAuditService;
 
     public AccountLifecycleService(AccountRepository accountRepository,
-            AccountStatusAuditRepository auditRepository, UserRepository userRepository) {
+            AccountStatusAuditRepository auditRepository, UserRepository userRepository,
+            AdminAuditService adminAuditService) {
         this.accountRepository = accountRepository;
         this.auditRepository = auditRepository;
         this.userRepository = userRepository;
+        this.adminAuditService = adminAuditService;
     }
 
     @Transactional
@@ -43,30 +46,40 @@ public class AccountLifecycleService {
         if (account.getBalance().compareTo(BigDecimal.ZERO) != 0) {
             throw new IllegalArgumentException("Account must have a zero balance before it can be closed");
         }
-        changeStatus(account, AccountStatus.CLOSED, "OWNER_CLOSED", userId);
+        changeStatus(account, AccountStatus.CLOSED, "OWNER_CLOSED", userId, "Owner closed zero-balance account");
         return toResponse(account);
     }
 
     @Transactional
     public AccountResponse freezeAccount(String accountNumber, Long adminUserId) {
+        return freezeAccount(accountNumber, adminUserId, null);
+    }
+
+    @Transactional
+    public AccountResponse freezeAccount(String accountNumber, Long adminUserId, String reason) {
         Account account = findLockedAccount(accountNumber);
         if (account.getStatus() == AccountStatus.CLOSED) {
             throw new IllegalArgumentException("A closed account cannot be frozen");
         }
         if (account.getStatus() != AccountStatus.FROZEN) {
-            changeStatus(account, AccountStatus.FROZEN, "ADMIN_FROZE", adminUserId);
+            changeStatus(account, AccountStatus.FROZEN, "ADMIN_FROZE", adminUserId, reason);
         }
         return toResponse(account);
     }
 
     @Transactional
     public AccountResponse unfreezeAccount(String accountNumber, Long adminUserId) {
+        return unfreezeAccount(accountNumber, adminUserId, null);
+    }
+
+    @Transactional
+    public AccountResponse unfreezeAccount(String accountNumber, Long adminUserId, String reason) {
         Account account = findLockedAccount(accountNumber);
         if (account.getStatus() == AccountStatus.CLOSED) {
             throw new IllegalArgumentException("A closed account cannot be reactivated");
         }
         if (account.getStatus() == AccountStatus.FROZEN) {
-            changeStatus(account, AccountStatus.ACTIVE, "ADMIN_UNFROZE", adminUserId);
+            changeStatus(account, AccountStatus.ACTIVE, "ADMIN_UNFROZE", adminUserId, reason);
         }
         return toResponse(account);
     }
@@ -95,7 +108,7 @@ public class AccountLifecycleService {
                 .orElseThrow(() -> new EntityNotFoundException("Account not found: " + accountNumber));
     }
 
-    private void changeStatus(Account account, AccountStatus newStatus, String action, Long actorId) {
+    private void changeStatus(Account account, AccountStatus newStatus, String action, Long actorId, String reason) {
         AccountStatus previous = account.getStatus();
         User actor = userRepository.findById(actorId)
                 .orElseThrow(() -> new EntityNotFoundException("User not found"));
@@ -109,6 +122,10 @@ public class AccountLifecycleService {
         audit.setPreviousStatus(previous.name());
         audit.setNewStatus(newStatus.name());
         auditRepository.save(audit);
+        if (action.startsWith("ADMIN_")) {
+            adminAuditService.record(actorId, "ACCOUNT", account.getAccountNumber(), action,
+                    reason, previous.name() + " -> " + newStatus.name());
+        }
     }
 
     private AccountResponse toResponse(Account account) {

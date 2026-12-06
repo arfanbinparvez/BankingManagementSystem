@@ -17,12 +17,16 @@ import com.app.bankingapi.service.TransactionService;
 
 import jakarta.validation.Valid;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.web.bind.annotation.RequestParam;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.Operation;
 import java.util.UUID;
 import org.springframework.web.bind.annotation.PathVariable;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 
 @RestController
 @RequestMapping("/api/transactions")
@@ -56,7 +60,11 @@ public class TransactionController {
     }
 
     @GetMapping
-    public ResponseEntity<Page<TransactionResponse>> getTransactions(Pageable pageable) {
+    @Operation(summary = "List owned transactions", description = "Returns newest transactions first. Pagination uses page (zero-based) and size (1-100). Sorting is fixed by transaction time.")
+    public ResponseEntity<Page<TransactionResponse>> getTransactions(
+            @RequestParam(defaultValue = "0") @Min(0) int page,
+            @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size) {
+        Pageable pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "transactionTime"));
         return ResponseEntity.ok(transactionService.getTransactions(accountService.getCurrentUserId(), pageable));
     }
 

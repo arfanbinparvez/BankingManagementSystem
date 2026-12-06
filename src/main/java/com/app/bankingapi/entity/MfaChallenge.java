@@ -45,4 +45,16 @@ public class MfaChallenge {
 
     @Column(name = "pending_secret", length = 512)
     private String pendingSecret;
+
+    @Column(name = "sms_code_hash", length = 100)
+    private String smsCodeHash;
+
+    @Column(name = "sms_expires_at")
+    private OffsetDateTime smsExpiresAt;
+
+    @Column(name = "sms_sent_at")
+    private OffsetDateTime smsSentAt;
+
+    @Column(name = "sms_send_count", nullable = false)
+    private int smsSendCount;
 }

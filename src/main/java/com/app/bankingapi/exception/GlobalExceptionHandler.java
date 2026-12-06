@@ -19,6 +19,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.NoHandlerFoundException;
+import com.app.bankingapi.exception.SmsNotConfiguredException;
 
 import jakarta.validation.ConstraintViolationException;
 
@@ -86,6 +87,11 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(InvalidMfaException.class)
     public ResponseEntity<ErrorResponse> handleInvalidMfa(InvalidMfaException ex, WebRequest request) {
         return build(HttpStatus.UNAUTHORIZED, "MFA verification failed", ex.getMessage(), request);
+    }
+
+    @ExceptionHandler(SmsNotConfiguredException.class)
+    public ResponseEntity<ErrorResponse> handleSmsNotConfigured(SmsNotConfiguredException ex, WebRequest request) {
+        return build(HttpStatus.SERVICE_UNAVAILABLE, "SMS unavailable", ex.getMessage(), request);
     }
 
     @ExceptionHandler(AccessDeniedException.class)

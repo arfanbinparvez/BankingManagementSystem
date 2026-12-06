@@ -18,9 +18,11 @@ import com.app.bankingapi.repository.AccountTypeRepository;
 public class AccountTypeService {
 
     private final AccountTypeRepository accountTypeRepository;
+    private final AdminAuditService adminAuditService;
 
-    public AccountTypeService(AccountTypeRepository accountTypeRepository) {
+    public AccountTypeService(AccountTypeRepository accountTypeRepository, AdminAuditService adminAuditService) {
         this.accountTypeRepository = accountTypeRepository;
+        this.adminAuditService = adminAuditService;
     }
 
     @Transactional(readOnly = true)
@@ -37,6 +39,11 @@ public class AccountTypeService {
 
     @Transactional
     public AccountTypeResponse create(AccountTypeCreateRequest request) {
+        return create(request, null, null);
+    }
+
+    @Transactional
+    public AccountTypeResponse create(AccountTypeCreateRequest request, Long adminId, String reason) {
         String name = normalizeName(request.typeName());
         if (accountTypeRepository.existsByTypeNameIgnoreCase(name)) {
             throw new AccountTypeAlreadyExistsException(name);
@@ -46,11 +53,21 @@ public class AccountTypeService {
         type.setTypeName(name);
         type.setDescription(normalizeDescription(request.description()));
         type.setActive(true);
-        return toResponse(accountTypeRepository.save(type));
+        AccountTypeResponse response = toResponse(accountTypeRepository.save(type));
+        if (adminId != null) {
+            adminAuditService.record(adminId, "ACCOUNT_TYPE", response.id().toString(), "ACCOUNT_TYPE_CREATED",
+                    reason, "Name=" + response.typeName() + "; description=" + response.description());
+        }
+        return response;
     }
 
     @Transactional
     public AccountTypeResponse update(Long id, AccountTypeUpdateRequest request) {
+        return update(id, request, null, null);
+    }
+
+    @Transactional
+    public AccountTypeResponse update(Long id, AccountTypeUpdateRequest request, Long adminId, String reason) {
         AccountType type = accountTypeRepository.findById(id)
                 .orElseThrow(() -> new EntityNotFoundException("Account type not found: " + id));
         String name = normalizeName(request.typeName());
@@ -58,10 +75,20 @@ public class AccountTypeService {
             throw new AccountTypeAlreadyExistsException(name);
         }
 
+        String previousName = type.getTypeName();
+        String previousDescription = type.getDescription();
+        boolean previousActive = type.isActive();
         type.setTypeName(name);
         type.setDescription(normalizeDescription(request.description()));
         type.setActive(request.active());
-        return toResponse(accountTypeRepository.save(type));
+        AccountTypeResponse response = toResponse(accountTypeRepository.save(type));
+        if (adminId != null) {
+            adminAuditService.record(adminId, "ACCOUNT_TYPE", id.toString(), "ACCOUNT_TYPE_UPDATED",
+                    reason, "Name=" + previousName + " -> " + name
+                            + "; description=" + previousDescription + " -> " + response.description()
+                            + "; active=" + previousActive + " -> " + request.active());
+        }
+        return response;
     }
 
     private String normalizeName(String name) {

@@ -8,6 +8,9 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.validation.annotation.Validated;
+import jakarta.validation.constraints.Size;
 
 import com.app.bankingapi.dto.AccountResponse;
 import com.app.bankingapi.dto.AccountStatusAuditResponse;
@@ -20,6 +23,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 
 @RestController
 @RequestMapping("/api/admin/accounts")
+@Validated
 @SecurityRequirement(name = "bearerAuth")
 @Tag(name = "Admin accounts", description = "Administrator account operations. Requires an ADMIN role.")
 public class AdminAccountController {
@@ -39,14 +43,16 @@ public class AdminAccountController {
 
     @PostMapping("/{accountNumber}/freeze")
     @Operation(summary = "Freeze an account")
-    public ResponseEntity<AccountResponse> freeze(@PathVariable String accountNumber) {
-        return ResponseEntity.ok(lifecycleService.freezeAccount(accountNumber, accountService.getCurrentUserId()));
+    public ResponseEntity<AccountResponse> freeze(@PathVariable String accountNumber,
+            @RequestParam(required = false) @Size(max = 500) String reason) {
+        return ResponseEntity.ok(lifecycleService.freezeAccount(accountNumber, accountService.getCurrentUserId(), reason));
     }
 
     @PostMapping("/{accountNumber}/unfreeze")
     @Operation(summary = "Unfreeze an account")
-    public ResponseEntity<AccountResponse> unfreeze(@PathVariable String accountNumber) {
-        return ResponseEntity.ok(lifecycleService.unfreezeAccount(accountNumber, accountService.getCurrentUserId()));
+    public ResponseEntity<AccountResponse> unfreeze(@PathVariable String accountNumber,
+            @RequestParam(required = false) @Size(max = 500) String reason) {
+        return ResponseEntity.ok(lifecycleService.unfreezeAccount(accountNumber, accountService.getCurrentUserId(), reason));
     }
 
     @GetMapping("/{accountNumber}/status-history")

@@ -15,6 +15,8 @@ import com.app.bankingapi.dto.MfaEnrollmentRequest;
 import com.app.bankingapi.dto.MfaEnrollmentResponse;
 import com.app.bankingapi.dto.MfaRecoveryRequest;
 import com.app.bankingapi.dto.MfaReEnrollmentRequest;
+import com.app.bankingapi.dto.MfaChallengeRequest;
+import com.app.bankingapi.dto.MfaSmsResponse;
 import com.app.bankingapi.dto.RegisterRequest;
 import com.app.bankingapi.service.AuthService;
 import com.app.bankingapi.service.MfaService;
@@ -71,6 +73,18 @@ public class AuthController {
     @Operation(summary = "Complete login with a six-digit authenticator code")
     public ResponseEntity<MfaCompletionResponse> verifyMfa(@Valid @RequestBody MfaCodeRequest request) {
         return ResponseEntity.ok(mfaService.verifyLoginCode(request.challengeId(), request.code()));
+    }
+
+    @PostMapping("/mfa/sms/send")
+    @Operation(summary = "Send an SMS fallback code to the phone on the account")
+    public ResponseEntity<MfaSmsResponse> sendSmsCode(@Valid @RequestBody MfaChallengeRequest request) {
+        return ResponseEntity.ok(new MfaSmsResponse("SMS_CODE_SENT", mfaService.sendSmsCode(request.challengeId())));
+    }
+
+    @PostMapping("/mfa/sms/verify")
+    @Operation(summary = "Complete login with the SMS fallback code")
+    public ResponseEntity<MfaCompletionResponse> verifySmsCode(@Valid @RequestBody MfaCodeRequest request) {
+        return ResponseEntity.ok(mfaService.verifySmsCode(request.challengeId(), request.code()));
     }
 
     @PostMapping("/mfa/recovery/verify")
